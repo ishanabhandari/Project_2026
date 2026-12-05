@@ -1,0 +1,11 @@
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.csv
+*.gz
+venv/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store

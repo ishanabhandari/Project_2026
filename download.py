@@ -2,27 +2,38 @@ import os
 import re
 import requests
 BASE_URL = "https://www.ncei.noaa.gov/pub/data/swdi/stormevents/csvfiles/"
-YEARS = [2020, 2021, 2022, 2023, 2024]
+YEARS = [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024]
 FILE_TYPES = ["details", "fatalities", "locations"]
+
 os.makedirs("data/raw", exist_ok=True)
-response = requests.get(BASE_URL, timeout=30)
-response.raise_for_status()
+
+# Get the NOAA directory webpage
+response = requests.get(BASE_URL)
 html = response.text
-with open("data/raw/downloaded_files.txt", "w", encoding="utf-8") as log_file:
-    for year in YEARS:
-        for ftype in FILE_TYPES:
-            pattern = rf"StormEvents_{ftype}-ftp_v1\.0_d{year}_c\d+\.csv\.gz"
-            matches = sorted(set(re.findall(pattern, html)))
-            if not matches:
-                raise FileNotFoundError(f"Missing {ftype} file for {year}")
+# Open a text file to record each downloaded file
+log_file = open("data/raw/downloaded_files.txt", "w")
 
-            filename = matches[-1]
+for year in YEARS:
+    for ftype in FILE_TYPES:
+        pattern = f"StormEvents_{ftype}-ftp_v1\\.0*_d{year}_c\d+\.csv\.gz"
+        matches = sorted(set(re.findall(pattern, html)))
+
+        # If/else check if there is one or more file
+        if len(matches) == 1:
+                files_to_download = matches
+        else: 
+            print(f"Multiple matches found for {ftype} in {year}: {matches}")
+            files_to_download = matches
+        #Download each file in the list of files_to_download
+        for filename in files_to_download:
             print("Downloading:", filename)
-
-            file_resp = requests.get(BASE_URL + filename, timeout=60)
-            file_resp.raise_for_status()
-            with open(os.path.join("data", "raw", filename), "wb") as f:
-                f.write(file_resp.content)
-
+            file_data = requests.get(BASE_URL + filename).content
+            out_path = os.path.join("data/raw", filename)
+            with open(out_path, "wb") as f:
+                f.write(file_data)
             log_file.write(filename + "\n")
-print("Done! All 15 files downloaded and logged.")
+
+
+
+log_file.close()
+print("Done! Allfiles downloaded and logged.")

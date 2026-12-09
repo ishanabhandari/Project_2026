@@ -10,9 +10,9 @@ DB_PATH = os.path.join(BASE_DIR, "data", "storm_events.db")
 SCHEMA_PATH = os.path.join(BASE_DIR, "schema.sql")
 RAW_DIR = os.path.join(BASE_DIR, "data", "raw")
 
-# FIPS codes for the 50 US states and territories
+# FIPS codes for the 50 US states; DC, territories, and water areas are not states.
 US_STATE_FIPS = [
-    1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+    1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23,
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
     42, 44, 45, 46, 47, 48, 49, 50, 51, 53, 54, 55, 56
 ]
@@ -128,6 +128,11 @@ details[count_columns] = (
 details["MAGNITUDE"] = pd.to_numeric(details["MAGNITUDE"], errors="raise")
 
 # 4. 4 tables for matching schema.sql
+state_name_counts = details.groupby("STATE_FIPS")["STATE"].nunique()
+if state_name_counts.gt(1).any():
+    conflicting_fips = state_name_counts[state_name_counts.gt(1)].index.tolist()
+    raise ValueError(f"Multiple STATE labels found for STATE_FIPS values: {conflicting_fips}")
+
 states_df = details[["STATE_FIPS", "STATE"]].drop_duplicates(subset=["STATE_FIPS"]).copy()
 states_df.columns = ["state_fips", "state_name"]
 states_df["is_us_state"] = states_df["state_fips"].isin(US_STATE_FIPS).astype(int)

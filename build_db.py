@@ -77,7 +77,16 @@ details = pd.concat([pd.read_csv(f, low_memory=False) for f in detail_files], ig
 fatalities = pd.concat([pd.read_csv(f, low_memory=False) for f in fatality_files], ignore_index=True)
 
 # 2. Drop rows with missing or invalid IDs
-details = details.dropna(subset=["EVENT_ID", "EPISODE_ID"]).copy()
+missing_detail_ids = details[["EVENT_ID", "EPISODE_ID"]].isna().any(axis=1)
+missing_detail_id_count = int(missing_detail_ids.sum())
+if missing_detail_id_count:
+    warnings.warn(
+        f"Dropping {missing_detail_id_count} detail rows with missing EVENT_ID "
+        "or EPISODE_ID.",
+        RuntimeWarning,
+        stacklevel=1,
+    )
+details = details.loc[~missing_detail_ids].copy()
 details["EVENT_ID"] = details["EVENT_ID"].astype(int)
 details["EPISODE_ID"] = details["EPISODE_ID"].astype(int)
 if details["STATE_FIPS"].isna().any():
@@ -97,6 +106,9 @@ if fatalities["FATALITY_ID"].duplicated().any():
     raise ValueError("Duplicate FATALITY_ID values remain after selecting NOAA revisions")
 
 # 3. Clean dates, timezone, and damage numbers
+date_columns = ["BEGIN_DATE_TIME", "END_DATE_TIME"]
+if details[date_columns].isna().any().any():
+    raise ValueError("Event records contain missing BEGIN_DATE_TIME or END_DATE_TIME")
 begin_dt = pd.to_datetime(details["BEGIN_DATE_TIME"], format="mixed")
 end_dt = pd.to_datetime(details["END_DATE_TIME"], format="mixed")
 end_dt = end_dt.where(end_dt >= begin_dt, begin_dt)

@@ -207,4 +207,88 @@ print(
     f"(skipped {orphan_fatality_count} without matching events)."
 )
 
-                      
+# 5. Automated Data Checks
+with sqlite3.connect(DB_PATH) as conn:
+    cur = conn.cursor()
+    # Check 1: Loaded row counts match the cleaned DataFrames.
+    expected_row_counts = {
+        "states": len(states_df),
+        "episodes": len(episodes_df),
+        "events": len(events_df),
+        "fatalities": len(fatalities_df),
+    }
+    for table_name, expected_count in expected_row_counts.items():
+        loaded_count = cur.execute(
+            f"SELECT COUNT(*) FROM {table_name}"
+        ).fetchone()[0]
+        assert loaded_count == expected_count, (
+            f"Row-count check failed for {table_name}: expected "
+            f"{expected_count}, found {loaded_count}"
+        )
+
+    # Check 2: Every loaded fatality references an event.
+    missing_event_links = cur.execute(
+        """
+        SELECT COUNT(*)
+        FROM fatalities AS f
+        LEFT JOIN events AS e ON e.event_id = f.event_id
+        WHERE e.event_id IS NULL
+        """
+    ).fetchone()[0]
+    assert missing_event_links == 0, (
+        f"Fatality-event link check failed: {missing_event_links} fatalities "
+        "reference missing events"
+    )
+
+    # Check 3: Damage values are non-negative; NULL means unknown.
+    negative_damage_count = cur.execute(
+        """
+        SELECT COUNT(*)
+        FROM events
+        WHERE damage_property_usd < 0 OR damage_crops_usd < 0
+        """
+    ).fetchone()[0]
+    assert negative_damage_count == 0, (
+        f"Damage check failed: {negative_damage_count} events have a negative "
+        "property or crop damage value"
+    )
+
+    # Check 4: Stored event timestamps are in chronological order.
+    reversed_event_count = cur.execute(
+        """
+        SELECT COUNT(*)
+        FROM events
+        WHERE begin_datetime > end_datetime
+        """
+    ).fetchone()[0]
+    assert reversed_event_count == 0, (
+        f"Date-order check failed: {reversed_event_count} events end before "
+        "they begin"
+    )
+
+    # Check 5: The state lookup contains exactly the 50 US state FIPS codes.
+    loaded_state_fips = {
+        row[0]
+        for row in cur.execute(
+            "SELECT state_fips FROM states WHERE is_us_state = 1"
+        )
+    }
+    assert loaded_state_fips == set(US_STATE_FIPS), (
+        "US-state lookup check failed: rows marked as US states do not match "
+        "the 50 expected state FIPS codes"
+    )
+
+    # Check 6: Every event has a plausible whole-hour UTC offset.
+    invalid_offset_count = cur.execute(
+        """
+        SELECT COUNT(*)
+        FROM events
+        WHERE utc_offset < -12 OR utc_offset > 14
+        """
+    ).fetchone()[0]
+    assert invalid_offset_count == 0, (
+        f"Timezone check failed: {invalid_offset_count} events have a UTC "
+        "offset outside -12 to +14 hours"
+    )
+
+print("All automated data checks passed.")

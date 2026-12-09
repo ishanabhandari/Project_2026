@@ -111,7 +111,13 @@ if details[date_columns].isna().any().any():
     raise ValueError("Event records contain missing BEGIN_DATE_TIME or END_DATE_TIME")
 begin_dt = pd.to_datetime(details["BEGIN_DATE_TIME"], format="mixed")
 end_dt = pd.to_datetime(details["END_DATE_TIME"], format="mixed")
-end_dt = end_dt.where(end_dt >= begin_dt, begin_dt)
+reversed_events = end_dt < begin_dt
+if reversed_events.any():
+    event_ids = details.loc[reversed_events, "EVENT_ID"].head(10).tolist()
+    raise ValueError(
+        f"{int(reversed_events.sum())} events end before they begin; "
+        f"example EVENT_ID values: {event_ids}"
+    )
 
 details["begin_datetime"] = begin_dt.dt.strftime("%Y-%m-%d %H:%M:%S")
 details["end_datetime"] = end_dt.dt.strftime("%Y-%m-%d %H:%M:%S")

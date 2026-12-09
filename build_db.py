@@ -1,19 +1,40 @@
 import glob
 import os
+import re
 import sqlite3
+import warnings
 import pandas as pd
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "data", "raw", "storm_events.db")
+DB_PATH = os.path.join(BASE_DIR, "data", "storm_events.db")
 SCHEMA_PATH = os.path.join(BASE_DIR, "schema.sql")
 RAW_DIR = os.path.join(BASE_DIR, "data", "raw")
 
-# Codes for the 50 US states and territories
+# FIPS codes for the 50 US states and territories
 US_STATE_FIPS = [
     1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23,
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
     42, 44, 45, 46, 47, 48, 49, 50, 51, 53, 54, 55, 56
 ]
+
+def latest_revision_files(pattern):
+    """Return the newest matching NOAA archive path for each year."""
+    files = glob.glob(os.path.join(RAW_DIR, pattern))
+    if not files:
+        raise FileNotFoundError(f"No input files match {pattern!r} in {RAW_DIR}")
+
+    latest_by_year = {}
+    for path in files:
+        match = re.fullmatch(r".*_d(\d{4})_c(\d+)\.csv\.gz", os.path.basename(path))
+        if match is None:
+            raise ValueError(f"Unexpected NOAA filename: {os.path.basename(path)}")
+
+        year, revision = match.groups()
+        revision = int(revision)
+        if year not in latest_by_year or revision > latest_by_year[year][0]:
+            latest_by_year[year] = (revision, path)
+
+    return [latest_by_year[year][1] for year in sorted(latest_by_year)]
 
 def parse_damage(val):
     """Turning a damage string like "1.5M" or "200k" into a numeric value"""
@@ -29,18 +50,28 @@ def parse_damage(val):
     return float(text.replace(",", "").replace("$", ""))
 
 def parse_timezone(tz_str):
-    """Mapping standard NOAA timezones into hour offsets"""
-    tz_map = {"EST-5": -5, "EDT-4": -4, "CST-6": -6, "CDT-5": -5, "MST-7": -7, "MDT-6": -6, "PST-8": -8, "PDT-7": -7,
-        "AKST-9": -9, "AKDT-8": -8, "HST-10": -10, "AST-4": -4,
-        "SST-11": -11, "CHST10": 10, "UTC": 0, "GMT": 0
+    """Map NOAA timezone codes to integer UTC offsets."""
+    tz_map = {
+        "EST-5": -5, "EDT-4": -4,
+        "CST-6": -6, "CDT-5": -5,
+        "MST-7": -7, "MDT-6": -6,
+        "PST-8": -8, "PDT-7": -7,
+        "AKST-9": -9, "AKDT-8": -8,
+        "HST-10": -10, "AST-4": -4,
+        "SST-11": -11, "CHST10": 10, "GST10": 10,
+        "UTC": 0, "GMT": 0
     }
-    if pd.isna(tz_str):
-        return 0
-    return tz_map.get(str(tz_str).strip().upper(), 0)
+    if pd.isna(tz_str) or str(tz_str).strip() == "":
+        raise ValueError("Missing CZ_TIMEZONE value encountered")
+    code = str(tz_str).strip().upper()
+    if code not in tz_map:
+        raise ValueError(f"Unrecognized CZ_TIMEZONE code: {code}")
+    return tz_map[code]
 
-# 1. Combine all 8 years of the fatalities and details files
-detail_files = sorted(glob.glob(os.path.join(RAW_DIR, "StormEvents_details-*.csv.gz")))
-fatality_files = sorted(glob.glob(os.path.join(RAW_DIR, "StormEvents_fatalities-*.csv.gz")))
+
+# 1. Use the latest available revision for each year and file type
+detail_files = latest_revision_files("StormEvents_details-*.csv.gz")
+fatality_files = latest_revision_files("StormEvents_fatalities-*.csv.gz")
 
 details = pd.concat([pd.read_csv(f, low_memory=False) for f in detail_files], ignore_index=True)
 fatalities = pd.concat([pd.read_csv(f, low_memory=False) for f in fatality_files], ignore_index=True)
@@ -49,8 +80,21 @@ fatalities = pd.concat([pd.read_csv(f, low_memory=False) for f in fatality_files
 details = details.dropna(subset=["EVENT_ID", "EPISODE_ID"]).copy()
 details["EVENT_ID"] = details["EVENT_ID"].astype(int)
 details["EPISODE_ID"] = details["EPISODE_ID"].astype(int)
-details["STATE_FIPS"] = details["STATE_FIPS"].fillna(-1).astype(int)
+if details["STATE_FIPS"].isna().any():
+    missing_states = details.loc[details["STATE_FIPS"].isna(), "STATE"].unique()
+    raise ValueError(f"Found rows with missing STATE_FIPS for STATE values: {missing_states}")
+
+details["STATE_FIPS"] = details["STATE_FIPS"].astype(int)
 details["STATE"] = details["STATE"].fillna("UNKNOWN").str.strip()
+if details["EVENT_ID"].duplicated().any():
+    raise ValueError("Duplicate EVENT_ID values remain after selecting NOAA revisions")
+
+if fatalities[["FATALITY_ID", "EVENT_ID"]].isna().any().any():
+    raise ValueError("Fatality records contain missing FATALITY_ID or EVENT_ID values")
+fatalities["FATALITY_ID"] = fatalities["FATALITY_ID"].astype(int)
+fatalities["EVENT_ID"] = fatalities["EVENT_ID"].astype(int)
+if fatalities["FATALITY_ID"].duplicated().any():
+    raise ValueError("Duplicate FATALITY_ID values remain after selecting NOAA revisions")
 
 # 3. Clean dates, timezone, and damage numbers
 begin_dt = pd.to_datetime(details["BEGIN_DATE_TIME"], format="mixed")
@@ -62,6 +106,14 @@ details["end_datetime"] = end_dt.dt.strftime("%Y-%m-%d %H:%M:%S")
 details["utc_offset"] = details["CZ_TIMEZONE"].apply(parse_timezone)
 details["damage_property"] = details["DAMAGE_PROPERTY"].apply(parse_damage)
 details["damage_crops"] = details["DAMAGE_CROPS"].apply(parse_damage)
+count_columns = ["INJURIES_DIRECT", "INJURIES_INDIRECT", "DEATHS_DIRECT", "DEATHS_INDIRECT"]
+details[count_columns] = (
+    details[count_columns]
+    .apply(pd.to_numeric, errors="raise")
+    .fillna(0)
+    .astype("int64")
+)
+details["MAGNITUDE"] = pd.to_numeric(details["MAGNITUDE"], errors="raise")
 
 # 4. 4 tables for matching schema.sql
 states_df = details[["STATE_FIPS", "STATE"]].drop_duplicates(subset=["STATE_FIPS"]).copy()
@@ -75,11 +127,45 @@ events_df = pd.DataFrame({
     "event_id": details["EVENT_ID"],
     "episode_id": details["EPISODE_ID"],
     "state_fips": details["STATE_FIPS"],
+    "event_type": details["EVENT_TYPE"],
+    "cz_name": details["CZ_NAME"],
+    "cz_type": details["CZ_TYPE"],
     "begin_datetime": details["begin_datetime"],
     "end_datetime": details["end_datetime"],
     "utc_offset": details["utc_offset"],
-    "damage_property": details["damage_property"],
-    "damage_crops": details["damage_crops"]})
+    "injuries_direct": details["INJURIES_DIRECT"],
+    "injuries_indirect": details["INJURIES_INDIRECT"],
+    "deaths_direct": details["DEATHS_DIRECT"],
+    "deaths_indirect": details["DEATHS_INDIRECT"],
+    "damage_property_usd": details["damage_property"],
+    "damage_crops_usd": details["damage_crops"],
+    "magnitude": details["MAGNITUDE"],
+    "magnitude_type": details["MAGNITUDE_TYPE"],
+    "tor_f_scale": details["TOR_F_SCALE"],
+    "event_narrative": details["EVENT_NARRATIVE"]})
+
+fatalities_df = pd.DataFrame({
+    "fat_id": fatalities["FATALITY_ID"],
+    "event_id": fatalities["EVENT_ID"],
+    "fat_yearmonth": pd.to_numeric(fatalities["FAT_YEARMONTH"], errors="raise"),
+    "fat_day": pd.to_numeric(fatalities["FAT_DAY"], errors="raise"),
+    "fat_time": fatalities["FAT_TIME"].map(
+        lambda value: None if pd.isna(value) else str(value)
+    ),
+    "fatality_type": fatalities["FATALITY_TYPE"],
+    "fatality_age": pd.to_numeric(fatalities["FATALITY_AGE"], errors="raise"),
+    "fatality_sex": fatalities["FATALITY_SEX"],
+    "fatality_location": fatalities["FATALITY_LOCATION"]})
+orphan_fatalities = ~fatalities_df["event_id"].isin(events_df["event_id"])
+orphan_fatality_count = int(orphan_fatalities.sum())
+if orphan_fatality_count:
+    warnings.warn(
+        f"Skipping {orphan_fatality_count} fatalities whose events are absent "
+        "from the loaded details data.",
+        RuntimeWarning,
+        stacklevel=1,
+    )
+    fatalities_df = fatalities_df.loc[~orphan_fatalities].copy()
 
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 with sqlite3.connect(DB_PATH) as conn:
@@ -89,10 +175,13 @@ with sqlite3.connect(DB_PATH) as conn:
 
     states_df.to_sql("states", con=conn, if_exists="append", index=False)
     episodes_df.to_sql("episodes", con=conn, if_exists="append", index=False)
+    events_df.to_sql("events", con=conn, if_exists="append", index=False)
+    fatalities_df.to_sql("fatalities", con=conn, if_exists="append", index=False)
 
 print(
-    "Loaded states and episodes. Events and fatalities are not loaded yet: "
-    "events_df does not match the events schema, and fatalities_df is not prepared."
+    f"Loaded {len(states_df)} states, {len(episodes_df)} episodes, "
+    f"{len(events_df)} events, and {len(fatalities_df)} fatalities "
+    f"(skipped {orphan_fatality_count} without matching events)."
 )
 
                       
